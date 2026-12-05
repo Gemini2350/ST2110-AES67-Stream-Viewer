@@ -79,9 +79,12 @@ A synthetic test capture (audio + video + PTP) can be generated with
 PyInstaller cannot cross-compile: build the `.app` on a Mac,
 the `.exe` on a Windows machine. (Or let GitHub Actions do it — see above.)
 
-- **macOS:** double-click `build.command` → `dist/ST2110 AES67 Stream Viewer.app`.
-  The script also handles `xattr -cr` + ad-hoc `codesign` (without which
-  macOS refuses to launch the app).
+- **macOS:** double-click `build.command` → `dist/ST2110 AES67 Stream Viewer.app`
+  plus a distributable zip. With a "Developer ID Application" certificate in
+  the keychain the app is signed with hardened runtime, and notarized if
+  credentials are stored (one-time setup described at the top of the script) —
+  then it opens on any Mac without a Gatekeeper warning. Without a certificate
+  it falls back to an ad-hoc signature.
 - **Windows:** install Python from python.org (check "Add to PATH"),
   then double-click `build.bat` → `dist/ST2110 AES67 Stream Viewer.exe`.
 
