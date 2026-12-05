@@ -1,5 +1,14 @@
 name: build
 
+# macOS builds are signed with a Developer ID certificate when these
+# repository secrets exist, and notarized on tag builds:
+#   MACOS_CERT_P12_BASE64  base64 of the exported "Developer ID Application" .p12
+#   MACOS_CERT_PASSWORD    password of that .p12
+#   NOTARY_APPLE_ID        Apple ID used for notarization
+#   NOTARY_PASSWORD        app-specific password of that Apple ID
+# Without them the builds fall back to an ad-hoc signature.
+# Keep this workflow off pull_request triggers: secrets must not reach forks.
+
 on:
   push:
     branches: [main]
@@ -8,6 +17,8 @@ on:
 
 env:
   PYTHONUTF8: '1'
+  HAVE_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+  IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   build:
@@ -36,15 +47,26 @@ jobs:
           python aes67_pcap_to_wav.py t.pcap --analyze 2
           python aes67_pcap_to_wav.py t.pcap --export-frames 3 frames --frames 0-1
           python aes67_pcap_to_wav.py t.pcap --export-frames 4 jxsframes --frames 0-1
+      - name: Import signing certificate (macOS)
+        if: runner.os == 'macOS' && env.HAVE_CERT == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: ./ci/import-cert.sh
       - name: Build (macOS)
         if: runner.os == 'macOS'
+        env:
+          PYI: python -m PyInstaller
+          ARCH: ${{ matrix.arch }}
+          NO_OPEN: '1'
+          REQUIRE_SIGNING: ${{ env.HAVE_CERT }}
+          REQUIRE_NOTARIZATION: ${{ env.HAVE_CERT == 'true' && env.IS_RELEASE == 'true' }}
+          VERSION: ${{ env.IS_RELEASE == 'true' && github.ref_name || '' }}
+          NOTARY_APPLE_ID: ${{ env.IS_RELEASE == 'true' && secrets.NOTARY_APPLE_ID || '' }}
+          NOTARY_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.NOTARY_PASSWORD || '' }}
         run: |
-          pyinstaller --noconfirm --windowed --name "ST2110 AES67 Stream Viewer" \
-            --icon icon.icns --osx-bundle-identifier ch.simplexity.st2110viewer \
-            aes67_pcap_to_wav.py
-          codesign --force --deep -s - "dist/ST2110 AES67 Stream Viewer.app"
-          ditto -c -k --keepParent "dist/ST2110 AES67 Stream Viewer.app" \
-            "ST2110-AES67-Stream-Viewer-${{ matrix.arch }}.zip"
+          ./build.command
+          mv "dist/ST2110-AES67-Stream-Viewer-${{ matrix.arch }}.zip" .
       - name: Build (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -71,14 +93,25 @@ jobs:
           arch -x86_64 /usr/local/bin/python3.12 make_test_pcap.py t.pcap t.pcapng
           arch -x86_64 /usr/local/bin/python3.12 aes67_pcap_to_wav.py t.pcap --list
           arch -x86_64 /usr/local/bin/python3.12 aes67_pcap_to_wav.py t.pcap --analyze 2
+      - name: Import signing certificate
+        if: env.HAVE_CERT == 'true'
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: ./ci/import-cert.sh
       - name: Build (macOS x86_64)
+        env:
+          PYI: arch -x86_64 /usr/local/bin/python3.12 -m PyInstaller
+          ARCH: mac-x86_64
+          NO_OPEN: '1'
+          REQUIRE_SIGNING: ${{ env.HAVE_CERT }}
+          REQUIRE_NOTARIZATION: ${{ env.HAVE_CERT == 'true' && env.IS_RELEASE == 'true' }}
+          VERSION: ${{ env.IS_RELEASE == 'true' && github.ref_name || '' }}
+          NOTARY_APPLE_ID: ${{ env.IS_RELEASE == 'true' && secrets.NOTARY_APPLE_ID || '' }}
+          NOTARY_PASSWORD: ${{ env.IS_RELEASE == 'true' && secrets.NOTARY_PASSWORD || '' }}
         run: |
-          arch -x86_64 /usr/local/bin/python3.12 -m PyInstaller --noconfirm --windowed \
-            --name "ST2110 AES67 Stream Viewer" --icon icon.icns \
-            --osx-bundle-identifier ch.simplexity.st2110viewer aes67_pcap_to_wav.py
-          codesign --force --deep -s - "dist/ST2110 AES67 Stream Viewer.app"
-          ditto -c -k --keepParent "dist/ST2110 AES67 Stream Viewer.app" \
-            "ST2110-AES67-Stream-Viewer-mac-x86_64.zip"
+          ./build.command
+          mv dist/ST2110-AES67-Stream-Viewer-mac-x86_64.zip .
       - uses: actions/upload-artifact@v4
         with:
           name: ST2110-AES67-Stream-Viewer-mac-x86_64
