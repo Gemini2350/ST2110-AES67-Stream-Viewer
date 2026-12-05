@@ -28,6 +28,18 @@ from collections import Counter
 
 STANDARD_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 
+# Median RTP-vs-PTP offset (ms) above which a stream is flagged. ST 2110
+# requires RTP timestamps locked to PTP with zero offset, so only packet
+# time, sender pipeline and network delay should remain. (Plain AES67 may
+# legitimately signal a non-zero offset in the SDP: a=mediaclk:direct=N.)
+PTP_WARN_MS = {'audio': 20.0, 'video': 100.0}
+
+
+def fmt_offset(ms):
+    if abs(ms) >= 10000:
+        return f"{ms / 1000:+.2f} s"
+    return f"{round(ms, 1) + 0.0:+.1f} ms"   # + 0.0 turns -0.0 into 0.0
+
 
 # ---------------------------------------------------------------------------
 # Capture file reading (classic pcap + pcapng), yields (ts_seconds, linktype, frame)
@@ -550,6 +562,7 @@ class Stream:
         self.ssrc = ssrc
         self.pt = pt
         self.sources = {(src_ip, src_port)}   # all senders seen for this stream
+        self._ptp_cache = None                # (ptp_clock, median_ms, warn)
         self.packets = []  # (wall_ts, seq, rtp_ts, payload)
         # filled by analyze():
         self.ordered = []          # (ext_seq, ext_ts, payload) sorted, deduped
@@ -820,6 +833,19 @@ class Stream:
                         'min': min(offs), 'max': max(offs),
                         'drift_ppm': slope * 1000.0}
 
+    def ptp_limit_ms(self):
+        return PTP_WARN_MS['audio' if self.kind == 'audio' else 'video']
+
+    def ptp_status(self, ptp):
+        """(median_offset_ms, exceeds_limit), or None without a PTP reference."""
+        if ptp is None:
+            return None
+        if self._ptp_cache is None or self._ptp_cache[0] is not ptp:
+            _series, st = self.ptp_offsets(ptp)
+            self._ptp_cache = (ptp, st['median'],
+                               abs(st['median']) > self.ptp_limit_ms())
+        return self._ptp_cache[1], self._ptp_cache[2]
+
     def src_desc(self):
         extra = len(self.sources) - 1
         return f"{self.src_ip}:{self.src_port}" + (f" (+{extra})" if extra > 0 else "")
@@ -1042,7 +1068,7 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
 
     root = tk.Tk()
     root.title("ST 2110 / AES67 PCAP Stream Viewer")
-    root.geometry("1120x560")
+    root.geometry("1220x560")
     root.minsize(820, 420)
 
     streams = []
@@ -1063,10 +1089,11 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
     file_lbl.pack(side='left', padx=12)
 
     # --- stream table ------------------------------------------------------
-    cols = ('addr', 'port', 'src', 'ssrc', 'pt', 'typ', 'pkts', 'lost', 'fmt', 'dur')
+    cols = ('addr', 'port', 'src', 'ssrc', 'pt', 'typ', 'pkts', 'lost', 'ptp',
+            'fmt', 'dur')
     heads = ('Multicast address', 'Port', 'Source', 'SSRC', 'PT', 'Type', 'Packets',
-             'Lost', 'Format (detected)', 'Duration')
-    widths = (150, 55, 150, 100, 40, 55, 65, 55, 210, 75)
+             'Lost', 'PTP offset', 'Format (detected)', 'Duration')
+    widths = (150, 55, 150, 100, 40, 55, 65, 50, 110, 210, 75)
     mid = ttk.Frame(root, padding=(10, 0))
     mid.pack(fill='both', expand=True)
     tree = ttk.Treeview(mid, columns=cols, show='headings', selectmode='extended')
@@ -1141,13 +1168,21 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
         for i, s in enumerate(streams):
             if only_mc.get() and not s.is_multicast:
                 continue
-            tag = 'mc' if s.is_multicast else 'uc'
-            tree.insert('', 'end', iid=str(i), tags=(tag,), values=(
+            tags = ['mc' if s.is_multicast else 'uc']
+            ps = s.ptp_status(ptp_holder[0])
+            if ps is None:
+                ptp_txt = "–"
+            else:
+                ptp_txt = ("⚠ " if ps[1] else "") + fmt_offset(ps[0])
+                if ps[1]:
+                    tags.append('ptpwarn')
+            tree.insert('', 'end', iid=str(i), tags=tuple(tags), values=(
                 s.dst_ip + ('' if s.is_multicast else '  (unicast)'),
                 s.dst_port, s.src_desc(), f"0x{s.ssrc:08X}", s.pt,
                 'Audio' if s.kind == 'audio' else 'Video',
-                len(s.ordered), s.lost, s.media_desc(), tfmt(s.duration)))
+                len(s.ordered), s.lost, ptp_txt, s.media_desc(), tfmt(s.duration)))
         tree.tag_configure('uc', foreground='gray')
+        tree.tag_configure('ptpwarn', foreground='#c0392b')
 
     only_mc.trace_add('write', lambda *_: refresh_table())
 
@@ -1200,6 +1235,8 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
                             "No streams",
                             "No RTP / AES67 / ST 2110 streams detected in this file.")
                     elif selftest:
+                        for iid in tree.get_children():   # table as displayed
+                            print(tree.item(iid, 'values'), tree.item(iid, 'tags'))
                         tree.selection_set(tree.get_children()[0])
                         open_analysis()
                         vids = [str(i) for i, st in enumerate(streams)
@@ -1286,8 +1323,10 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
                                       f"{q['ia_std_ms']:.3f} ms"),
         )
         if pstats:
+            over = abs(pstats['median']) > s.ptp_limit_ms()
             pairs += (
-                ("RTP vs. PTP (median)", f"{pstats['median']:+.3f} ms"),
+                ("RTP vs. PTP (median)" + (f" – over {s.ptp_limit_ms():g} ms" if over else ""),
+                 ("⚠ " if over else "") + f"{pstats['median']:+.3f} ms"),
                 ("RTP vs. PTP (σ)", f"{pstats['std']:.3f} ms"),
                 ("Drift vs. PTP clock", f"{pstats['drift_ppm']:+.2f} ppm"),
                 ("PTP reference", f"{ptpc.n_points} syncs, fit ±{ptpc.resid_ms:.2f} ms"),
@@ -1299,7 +1338,10 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
             cell = ttk.Frame(info)
             cell.grid(row=r, column=c, sticky='w', padx=(0, 28), pady=3)
             ttk.Label(cell, text=k, foreground='gray').pack(anchor='w')
-            ttk.Label(cell, text=v, font=('', 14, 'bold')).pack(anchor='w')
+            val = ttk.Label(cell, text=v, font=('', 14, 'bold'))
+            if v.startswith("⚠"):
+                val.config(foreground='#c0392b')
+            val.pack(anchor='w')
 
         evf = ttk.LabelFrame(win, text=f"Loss events ({len(q['events'])})", padding=(8, 4))
         evf.pack(side='bottom', fill='x', padx=10, pady=(0, 10))
@@ -1774,10 +1816,13 @@ def main():
         print(f"{npkts:,} packets, {len(streams)} stream(s){ptxt}:")
         for i, s in enumerate(streams, 1):
             mc = '' if s.is_multicast else ' (unicast)'
+            ps = s.ptp_status(ptpc)
+            ptp_txt = ('' if ps is None else
+                       f"  PTP offset {fmt_offset(ps[0])}" + (" (!)" if ps[1] else ""))
             print(f"  [{i}] {s.dst_ip}:{s.dst_port}{mc}  from {s.src_desc()}  "
                   f"SSRC 0x{s.ssrc:08X}  PT {s.pt}  "
                   f"{len(s.ordered)} packets ({s.lost} lost)  "
-                  f"{s.media_desc()}  {s.duration:.2f}s")
+                  f"{s.media_desc()}  {s.duration:.2f}s{ptp_txt}")
     if args.analyze is not None:
         n = args.analyze
         if not 1 <= n <= len(streams):
@@ -1800,6 +1845,9 @@ def main():
                   f"drift {ps['drift_ppm']:+.2f} ppm")
             print(f"            (GM {ptpc.gm}, {ptpc.n_points} syncs, "
                   f"fit residual ±{ptpc.resid_ms:.2f} ms)")
+            if abs(ps['median']) > s.ptp_limit_ms():
+                print(f"            (!) median offset exceeds the "
+                      f"{s.ptp_limit_ms():g} ms limit for {s.kind.split('-')[0]}")
         else:
             print("  PTP:      no Sync/Follow_Up messages in capture")
         if q['events']:

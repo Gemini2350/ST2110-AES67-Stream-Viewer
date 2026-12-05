@@ -26,7 +26,9 @@ A GUI tool that extracts AES67 audio and ST 2110 video streams from
 - **PTP comparison:** if the capture contains PTP Sync/Follow_Up messages
   (UDP 319/320 or layer 2), the grandmaster time is reconstructed and each
   stream's RTP timestamps are compared against the PTP clock
-  (median/σ/drift in ppm + graph) — instantly shows whether a sender is
+  (median/σ/drift in ppm + graph). The median offset is shown as a
+  **PTP offset** column in the stream list and flagged (⚠, red) above
+  20 ms for audio / 100 ms for video — instantly shows whether a sender is
   PTP-locked
 - Packet loss is flagged and filled with silence on export/playback,
   reordered packets are re-sorted correctly (RTP sequence/timestamp)
@@ -113,3 +115,7 @@ Notes on distributing to others:
 - HDCP-encrypted IPMX streams cannot be analyzed, by design.
 - PTP comparison accuracy is limited by the capture host's timestamping
   (software timestamps: typically tens of µs to ms).
+- A flagged PTP offset is a fault for ST 2110 (which requires a zero media
+  clock offset). Plain AES67 senders may legitimately signal a non-zero
+  offset in their SDP (`a=mediaclk:direct=<offset>`), which a capture
+  without the SDP cannot tell apart.
