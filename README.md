@@ -93,11 +93,12 @@ the `.exe` on a Windows machine. (Or let GitHub Actions do it — see above.)
 
 Notes on distributing to others:
 
-- **macOS:** The ad-hoc signature is fine for your own machine. On other Macs,
-  Gatekeeper blocks downloaded apps → right-click → "Open" once (or run
-  `xattr -cr` on the app). The clean solution requires an Apple Developer
-  certificate + notarization. An Apple Silicon build does not run on Intel
-  Macs and vice versa.
+- **macOS:** The release downloads (from v1.0.4) are signed with a Developer ID
+  certificate and notarized by Apple, so they open without a Gatekeeper
+  warning. A build made without a certificate is only ad-hoc signed: fine on
+  the machine that built it, but on other Macs Gatekeeper blocks it →
+  right-click → "Open" once (or run `xattr -cr` on the app). An Apple Silicon
+  build does not run on Intel Macs and vice versa.
 - **Windows:** SmartScreen warns about unsigned downloaded EXEs →
   "More info" → "Run anyway".
 
