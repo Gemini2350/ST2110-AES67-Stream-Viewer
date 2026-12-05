@@ -1062,6 +1062,58 @@ class Player:
 # GUI
 # ---------------------------------------------------------------------------
 
+# Hover hints. Keys of TILE_HELP are the tile titles in the analysis window.
+TILE_HELP = {
+    "Source": "Address and UDP port the packets were sent from. (+n) means "
+              "more than one sender was seen for this stream.",
+    "Packets received": "Packets in the capture compared with the number "
+                        "expected from the first to the last RTP sequence number.",
+    "Lost": "Sequence numbers that never arrived in the capture.",
+    "Duplicates": "Packets whose sequence number was seen more than once.",
+    "Reordered": "Packets that arrived after a packet with a higher "
+                 "sequence number.",
+    "Jitter (RFC 3550)": "Interarrival jitter as defined in RFC 3550: a running "
+                         "average of how much the transit time changes from one "
+                         "packet to the next. Value at the end of the capture.",
+    "Max transit deviation": "Largest single change in transit time between "
+                             "two consecutive packets.",
+    "Packet spacing nominal / mean":
+        "Nominal: time between packets according to the RTP timestamps. "
+        "Mean: measured time between arrivals. For video the nominal value is "
+        "the measured mean, because a frame is sent as a burst of packets.",
+    "Spacing min / max / σ": "Shortest and longest gap between two arrivals, "
+                             "and the standard deviation of all gaps.",
+    "RTP vs. PTP (median)":
+        "For every packet: PTP time at the moment it arrived, minus the time "
+        "in its RTP timestamp. The median is the typical offset of the stream. "
+        "Positive = the timestamp lags behind PTP. A PTP-locked ST 2110 sender "
+        "shows only a few ms (packet time + network delay).",
+    "RTP vs. PTP (σ)":
+        "Standard deviation of that offset: how much it varies from packet to "
+        "packet. Small = stable. Video is naturally higher, because all "
+        "packets of a frame carry the same timestamp.",
+    "Drift vs. PTP clock":
+        "Trend of the offset over the capture, in parts per million. Near 0 = "
+        "the sender clock runs at PTP rate. Not reliable for short captures "
+        "or imprecise capture timestamps.",
+    "PTP reference":
+        "Number of PTP Sync messages used to reconstruct the grandmaster time, "
+        "and how closely a straight line fits them. A small fit value means "
+        "precise capture timestamps, and a trustworthy comparison.",
+    "PTP": "The capture contains no PTP Sync/Follow_Up messages, so the RTP "
+           "timestamps cannot be compared with PTP time.",
+}
+COLUMN_HELP = {
+    'lost': "Packets missing according to the RTP sequence numbers.",
+    'ptp': "Median offset of the RTP timestamps against PTP time (PTP time at "
+           "arrival minus RTP timestamp). ⚠ = above "
+           f"{PTP_WARN_MS['audio']:g} ms for audio / {PTP_WARN_MS['video']:g} ms "
+           "for video. – = no PTP in the capture. Details under Analysis…",
+    'fmt': "Detected from packet sizes and RTP timestamps (audio) or from the "
+           "payload headers (video). The stream itself does not signal it.",
+}
+
+
 def run_gui(initial_file=None, selftest=False, shots_dir=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -1070,6 +1122,47 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
     root.title("ST 2110 / AES67 PCAP Stream Viewer")
     root.geometry("1220x560")
     root.minsize(820, 420)
+
+    class HoverTip:
+        """Small hint window that appears after hovering for a moment."""
+
+        def __init__(self, master):
+            self.master, self.win, self.job = master, None, None
+
+        def show_later(self, x, y, text, delay=450):
+            self.hide()
+            self.job = self.master.after(delay, lambda: self.show(x, y, text))
+
+        def show(self, x, y, text):
+            self.job = None
+            self.win = w = tk.Toplevel(self.master)
+            w.wm_overrideredirect(True)
+            try:  # macOS: a help-tag window that never takes the focus
+                w.tk.call('::tk::unsupported::MacWindowStyle', 'style', w._w,
+                          'help', 'noActivates')
+            except tk.TclError:
+                pass
+            tk.Label(w, text=text, justify='left', wraplength=380,
+                     background='#fff8c4', foreground='#111111', relief='solid',
+                     borderwidth=1, padx=7, pady=5).pack()
+            w.wm_geometry(f"+{x}+{y}")
+
+        def hide(self, _ev=None):
+            if self.job:
+                self.master.after_cancel(self.job)
+                self.job = None
+            if self.win:
+                self.win.destroy()
+                self.win = None
+
+        def attach(self, widgets, text):
+            for wd in widgets:
+                wd.bind('<Enter>', lambda e: self.show_later(
+                    e.x_root + 12, e.y_root + 18, text), add='+')
+                wd.bind('<Leave>', self.hide, add='+')
+                wd.bind('<ButtonPress>', self.hide, add='+')
+
+    tips = HoverTip(root)
 
     streams = []
     ptp_holder = [None]   # PtpClock when the capture contains PTP
@@ -1104,6 +1197,28 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
     tree.configure(yscrollcommand=vsb.set)
     tree.pack(side='left', fill='both', expand=True)
     vsb.pack(side='right', fill='y')
+
+    hovered_col = [None]   # column heading the mouse is over, if it has a hint
+
+    def tree_motion(ev):
+        key = None
+        if tree.identify_region(ev.x, ev.y) == 'heading':
+            col = tree.identify_column(ev.x)          # '#1', '#2', ...
+            if col and col != '#0':
+                cid = cols[int(col[1:]) - 1]
+                key = cid if cid in COLUMN_HELP else None
+        if key != hovered_col[0]:
+            hovered_col[0] = key
+            if key:
+                tips.show_later(ev.x_root + 12, ev.y_root + 18, COLUMN_HELP[key])
+            else:
+                tips.hide()
+
+    def tree_leave(_ev):
+        hovered_col[0] = None
+        tips.hide()
+    tree.bind('<Motion>', tree_motion, add='+')
+    tree.bind('<Leave>', tree_leave, add='+')
 
     # --- format overrides + export -----------------------------------------
     fmt = ttk.LabelFrame(root, text="Format (Auto = as detected)", padding=(10, 4))
@@ -1237,6 +1352,14 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
                     elif selftest:
                         for iid in tree.get_children():   # table as displayed
                             print(tree.item(iid, 'values'), tree.item(iid, 'tags'))
+                        tips.show(200, 200, COLUMN_HELP['ptp'])   # hint window works
+                        # idle tasks only: real mouse events would hide it again
+                        tips.win.update_idletasks()
+                        print("hover hint:", tips.win.winfo_width(), "x",
+                              tips.win.winfo_height(), "px, on screen:",
+                              bool(tips.win.winfo_viewable()), "-",
+                              len(TILE_HELP), "tile hints")
+                        tips.hide()
                         tree.selection_set(tree.get_children()[0])
                         open_analysis()
                         vids = [str(i) for i, st in enumerate(streams)
@@ -1337,11 +1460,18 @@ def run_gui(initial_file=None, selftest=False, shots_dir=None):
             r, c = divmod(i, 4)
             cell = ttk.Frame(info)
             cell.grid(row=r, column=c, sticky='w', padx=(0, 28), pady=3)
-            ttk.Label(cell, text=k, foreground='gray').pack(anchor='w')
+            title = ttk.Label(cell, text=k, foreground='gray')
+            title.pack(anchor='w')
             val = ttk.Label(cell, text=v, font=('', 14, 'bold'))
             if v.startswith("⚠"):
                 val.config(foreground='#c0392b')
             val.pack(anchor='w')
+            hint = TILE_HELP.get(k.split(' – ')[0])
+            if hint:
+                if v.startswith("⚠"):
+                    hint += (f" This stream is above the {s.ptp_limit_ms():g} ms "
+                             f"limit for {s.kind.split('-')[0]}.")
+                tips.attach((cell, title, val), hint)
 
         evf = ttk.LabelFrame(win, text=f"Loss events ({len(q['events'])})", padding=(8, 4))
         evf.pack(side='bottom', fill='x', padx=10, pady=(0, 10))

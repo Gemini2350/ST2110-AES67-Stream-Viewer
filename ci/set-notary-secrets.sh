@@ -28,6 +28,10 @@ if xcrun notarytool history --apple-id "$APPLE_ID" --team-id "$TEAM_ID" \
     echo "Apple accepted the credentials. Storing them in $REPO ..."
     printf %s "$APPLE_ID" | gh secret set NOTARY_APPLE_ID --repo "$REPO"
     printf %s "$NOTARY_PW" | gh secret set NOTARY_PASSWORD --repo "$REPO"
+    # same credentials for local builds (build.command reads this profile)
+    xcrun notarytool store-credentials "${NOTARY_PROFILE:-st2110-notary}" \
+        --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$NOTARY_PW" >/dev/null
+    echo "Stored as local keychain profile ${NOTARY_PROFILE:-st2110-notary} too."
     echo "Done."
 else
     echo "Apple REJECTED these credentials - nothing was stored:"

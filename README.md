@@ -22,7 +22,8 @@ A GUI tool that extracts AES67 audio and ST 2110 video streams from
   when an FFmpeg with JPEG XS decoding is installed
 - **Analysis** per stream (audio and video): packet loss from RTP sequence
   numbers (event list with time and count), RFC 3550 jitter, packet spacing
-  statistics and a timing graph
+  statistics and a timing graph. Hover over any figure for a short
+  explanation of what it means
 - **PTP comparison:** if the capture contains PTP Sync/Follow_Up messages
   (UDP 319/320 or layer 2), the grandmaster time is reconstructed and each
   stream's RTP timestamps are compared against the PTP clock
